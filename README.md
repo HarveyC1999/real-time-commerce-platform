@@ -17,6 +17,8 @@ Airflow (hourly) -------- schedules --------+                              |
                                             v                              v
                                       load_analytics.py -> PostgreSQL analytics
                                                              -> dbt staging -> mart
+
+Gold Parquet -> AWS CLI -> private S3 -> Glue Data Catalog -> Athena
 ```
 
 The core development loop only needs Redpanda, PostgreSQL, and the Python
@@ -33,6 +35,8 @@ start.
   data tests covering grains, accepted values, non-negative metrics, and
   reconciliation.
 - Hourly Airflow orchestration of the bounded analytics load and dbt build.
+- A minimal AWS analytics extension using private S3 storage, explicit Glue
+  schemas, and Athena queries over the same Gold Parquet files.
 
 This is a local portfolio project, not a production deployment. Spark jobs are
 long-running streaming processes, while Airflow uses its single-container
@@ -268,6 +272,69 @@ DAG once without waiting for its schedule:
 ```bash
 docker compose exec airflow airflow dags test commerce_analytics
 ```
+
+## Optional AWS analytics extension
+
+The AWS slice keeps the streaming platform local and uploads only finalized
+Gold Parquet files:
+
+```text
+local Spark Gold
+      |
+      +-> s3://<private-bucket>/gold/order_metrics/
+      |
+      +-> s3://<private-bucket>/gold/order_status_distribution/
+                                             |
+                                      Glue Data Catalog
+                                             |
+                                           Athena
+```
+
+The validated project environment uses the Tokyo Region (`ap-northeast-1`).
+The S3 bucket must keep all four Block Public Access settings enabled, use
+`BucketOwnerEnforced` ownership, and have default server-side encryption. The
+repository never stores AWS access keys, secret keys, session tokens, account
+IDs, or personal budget email addresses.
+
+Set only non-secret runtime configuration in the current shell:
+
+```powershell
+$env:AWS_REGION = "ap-northeast-1"
+$env:AWS_S3_BUCKET = "harvey-commerce-data-lake-2026-demo"
+```
+
+Verify the active CLI identity and upload both Gold datasets. Upload is
+repeatable and intentionally does not delete remote objects:
+
+```powershell
+.venv\Scripts\python.exe scripts\aws_analytics.py verify
+.venv\Scripts\python.exe scripts\aws_analytics.py upload
+```
+
+Create or update the `commerce_analytics` Glue database and its two external
+tables, then run an Athena row-count query:
+
+```powershell
+.venv\Scripts\python.exe scripts\aws_analytics.py catalog
+.venv\Scripts\python.exe scripts\aws_analytics.py query
+```
+
+The tables use partition projection for Spark's Hive-style
+`window_date=YYYY-MM-DD` paths, so a crawler and `MSCK REPAIR TABLE` are not
+required. Athena writes query results under the private
+`athena-results/` prefix in the same bucket.
+
+The least-privilege reference policy is stored in
+`aws/iam/commerce-analytics-policy.json`. Replace its bucket name when reusing
+the project in another account. If the IAM principal has a permissions
+boundary, the required S3, Glue, and Athena actions must be allowed by both the
+identity policy and the boundary; an identity policy cannot override a more
+restrictive boundary. Prefer temporary role credentials through IAM Identity
+Center for human access instead of committing or scripting long-lived keys.
+
+Official references: [IAM security best practices](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html),
+[S3 CLI security settings](https://docs.aws.amazon.com/AmazonS3/latest/userguide/GettingStartedS3CLI.html),
+and [Athena partition projection](https://docs.aws.amazon.com/athena/latest/ug/partition-projection-setting-up.html).
 
 ## Database migrations
 
