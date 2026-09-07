@@ -1,5 +1,10 @@
 .env
 .env.aws
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+infrastructure/aws/terraform/terraform.tfvars
 .venv/
 venv/
 

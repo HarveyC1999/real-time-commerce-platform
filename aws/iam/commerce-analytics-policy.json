@@ -2,13 +2,13 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ListCommerceDataPrefixes",
+      "Sid": "ListAnalyticsPrefixes",
       "Effect": "Allow",
       "Action": [
         "s3:GetBucketLocation",
         "s3:ListBucket"
       ],
-      "Resource": "arn:aws:s3:::harvey-commerce-data-lake-2026-demo",
+      "Resource": "arn:aws:s3:::YOUR_BUCKET_NAME",
       "Condition": {
         "StringLike": {
           "s3:prefix": [
@@ -19,26 +19,25 @@
       }
     },
     {
-      "Sid": "ReadWriteCommerceData",
+      "Sid": "ReadWriteAnalyticsObjects",
       "Effect": "Allow",
       "Action": [
+        "s3:AbortMultipartUpload",
         "s3:GetObject",
+        "s3:ListMultipartUploadParts",
         "s3:PutObject"
       ],
       "Resource": [
-        "arn:aws:s3:::harvey-commerce-data-lake-2026-demo/gold/*",
-        "arn:aws:s3:::harvey-commerce-data-lake-2026-demo/athena-results/*"
+        "arn:aws:s3:::YOUR_BUCKET_NAME/gold/*",
+        "arn:aws:s3:::YOUR_BUCKET_NAME/athena-results/*"
       ]
     },
     {
-      "Sid": "ManageCommerceGlueCatalog",
+      "Sid": "ReadAnalyticsCatalog",
       "Effect": "Allow",
       "Action": [
-        "glue:CreateDatabase",
         "glue:GetDatabase",
         "glue:GetDatabases",
-        "glue:CreateTable",
-        "glue:UpdateTable",
         "glue:GetTable",
         "glue:GetTables",
         "glue:GetPartition",
@@ -51,17 +50,16 @@
       ]
     },
     {
-      "Sid": "QueryCommerceDataWithAthena",
+      "Sid": "QueryAnalyticsWorkgroup",
       "Effect": "Allow",
       "Action": [
         "athena:GetQueryExecution",
         "athena:GetQueryResults",
         "athena:GetWorkGroup",
-        "athena:ListWorkGroups",
         "athena:StartQueryExecution",
         "athena:StopQueryExecution"
       ],
-      "Resource": "arn:aws:athena:ap-northeast-1:*:workgroup/primary"
+      "Resource": "arn:aws:athena:ap-northeast-1:*:workgroup/commerce-analytics"
     }
   ]
 }

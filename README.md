@@ -48,6 +48,7 @@ standalone mode for local orchestration only.
 - Python 3.12 or newer (the local `.venv` is tested with Python 3.14; Conda is
   not required)
 - `make` on macOS/Linux (optional; the equivalent commands are listed below)
+- AWS CLI v2 and Terraform 1.7+ only for the optional AWS analytics extension
 
 The current Docker setup pins Redpanda to `v26.2.1`, PostgreSQL to major
 version 17, Spark to `4.1.3`, and Airflow to `3.3.0-python3.14`.
@@ -188,7 +189,7 @@ docker compose exec postgres psql -U commerce -d commerce -c \
 validated sample dataset they are both 28; the source tables contain 28 metric
 rows and 124 status rows.
 
-Validation checkpoint for this version: 36 fast tests passed, `dbt build`
+Validation checkpoint for this version: 38 fast tests passed, `dbt build`
 passed all 27 models/tests, and the manual Airflow DagRun completed with
 `state=success`.
 
@@ -290,33 +291,37 @@ local Spark Gold
                                            Athena
 ```
 
-The validated project environment uses the Tokyo Region (`ap-northeast-1`).
-The S3 bucket must keep all four Block Public Access settings enabled, use
-`BucketOwnerEnforced` ownership, and have default server-side encryption. The
-repository never stores AWS access keys, secret keys, session tokens, account
-IDs, or personal budget email addresses.
+Terraform is the single source of truth for this AWS slice. It creates one
+private, encrypted S3 bucket, one Glue database with two external tables, and
+one Athena workgroup. It deliberately does not create MSK, ECS, RDS, EMR,
+networking, or CI/CD infrastructure.
 
-Set only non-secret runtime configuration in the current shell:
+Authenticate with short-lived AWS credentials, choose a globally unique bucket
+name, and deploy:
 
-```powershell
-$env:AWS_REGION = "ap-northeast-1"
-$env:AWS_S3_BUCKET = "harvey-commerce-data-lake-2026-demo"
+```bash
+cd infrastructure/aws/terraform
+cp terraform.tfvars.example terraform.tfvars
+# Edit terraform.tfvars and replace the example bucket name.
+terraform init
+terraform plan
+terraform apply
 ```
 
-Verify the active CLI identity and upload both Gold datasets. Upload is
-repeatable and intentionally does not delete remote objects:
+This small example uses local Terraform state, which is ignored by Git. For a
+shared team deployment, move state to an existing remote backend instead of
+adding state-bootstrap infrastructure to this repository.
 
-```powershell
-.venv\Scripts\python.exe scripts\aws_analytics.py verify
-.venv\Scripts\python.exe scripts\aws_analytics.py upload
-```
+Then return to the repository root, set the bucket output, verify the current
+identity, upload both finalized Gold datasets, and query them:
 
-Create or update the `commerce_analytics` Glue database and its two external
-tables, then run an Athena row-count query:
+```bash
+export AWS_REGION=ap-northeast-1
+export AWS_S3_BUCKET="$(terraform -chdir=infrastructure/aws/terraform output -raw bucket_name)"
 
-```powershell
-.venv\Scripts\python.exe scripts\aws_analytics.py catalog
-.venv\Scripts\python.exe scripts\aws_analytics.py query
+.venv/bin/python scripts/aws_analytics.py verify
+.venv/bin/python scripts/aws_analytics.py upload
+.venv/bin/python scripts/aws_analytics.py query
 ```
 
 The tables use partition projection for Spark's Hive-style
@@ -324,13 +329,11 @@ The tables use partition projection for Spark's Hive-style
 required. Athena writes query results under the private
 `athena-results/` prefix in the same bucket.
 
-The least-privilege reference policy is stored in
-`aws/iam/commerce-analytics-policy.json`. Replace its bucket name when reusing
-the project in another account. If the IAM principal has a permissions
-boundary, the required S3, Glue, and Athena actions must be allowed by both the
-identity policy and the boundary; an identity policy cannot override a more
-restrictive boundary. Prefer temporary role credentials through IAM Identity
-Center for human access instead of committing or scripting long-lived keys.
+The runtime policy template is stored in
+`aws/iam/commerce-analytics-policy.json`; replace `YOUR_BUCKET_NAME` before
+using it. Terraform deployment itself needs separate infrastructure-management
+permissions. Prefer temporary role credentials through IAM Identity Center and
+never commit AWS credentials or Terraform state.
 
 Official references: [IAM security best practices](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html),
 [S3 CLI security settings](https://docs.aws.amazon.com/AmazonS3/latest/userguide/GettingStartedS3CLI.html),

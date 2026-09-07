@@ -7,71 +7,11 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
 
 DEFAULT_REGION = "ap-northeast-1"
 DEFAULT_DATABASE = "commerce_analytics"
-DEFAULT_WORKGROUP = "primary"
-
-PARQUET_INPUT_FORMAT = (
-    "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
-)
-PARQUET_OUTPUT_FORMAT = (
-    "org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat"
-)
-PARQUET_SERDE = "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
-
-TABLE_COLUMNS = {
-    "order_metrics": [
-        {"Name": "window_start", "Type": "timestamp"},
-        {"Name": "window_end", "Type": "timestamp"},
-        {"Name": "currency", "Type": "string"},
-        {"Name": "order_event_count", "Type": "bigint"},
-        {"Name": "created_order_count", "Type": "bigint"},
-        {"Name": "completed_order_count", "Type": "bigint"},
-        {"Name": "revenue", "Type": "decimal(22,2)"},
-        {"Name": "average_order_value", "Type": "decimal(16,6)"},
-        {"Name": "aggregated_at", "Type": "timestamp"},
-    ],
-    "order_status_distribution": [
-        {"Name": "window_start", "Type": "timestamp"},
-        {"Name": "window_end", "Type": "timestamp"},
-        {"Name": "currency", "Type": "string"},
-        {"Name": "order_status", "Type": "string"},
-        {"Name": "status_event_count", "Type": "bigint"},
-        {"Name": "aggregated_at", "Type": "timestamp"},
-    ],
-}
-
-
-def _table_input(*, bucket: str, table_name: str) -> dict[str, Any]:
-    location = f"s3://{bucket}/gold/{table_name}/"
-    return {
-        "Name": table_name,
-        "Description": "Gold commerce aggregates produced by Spark.",
-        "TableType": "EXTERNAL_TABLE",
-        "Parameters": {
-            "classification": "parquet",
-            "projection.enabled": "true",
-            "projection.window_date.type": "date",
-            "projection.window_date.format": "yyyy-MM-dd",
-            "projection.window_date.range": "2020-01-01,NOW",
-            "projection.window_date.interval": "1",
-            "projection.window_date.interval.unit": "DAYS",
-            "storage.location.template": f"{location}window_date=${{window_date}}/",
-        },
-        "StorageDescriptor": {
-            "Columns": TABLE_COLUMNS[table_name],
-            "Location": location,
-            "InputFormat": PARQUET_INPUT_FORMAT,
-            "OutputFormat": PARQUET_OUTPUT_FORMAT,
-            "SerdeInfo": {
-                "SerializationLibrary": PARQUET_SERDE,
-                "Parameters": {"serialization.format": "1"},
-            },
-        },
-        "PartitionKeys": [{"Name": "window_date", "Type": "string"}],
-    }
+DEFAULT_WORKGROUP = "commerce-analytics"
+GOLD_DATASETS = ("order_metrics", "order_status_distribution")
 
 
 class AwsCli:
@@ -89,11 +29,10 @@ class AwsCli:
         self,
         *arguments: str,
         capture_output: bool = False,
-        check: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [*self.base_command, *arguments],
-            check=check,
+            check=True,
             capture_output=capture_output,
             text=True,
         )
@@ -113,13 +52,13 @@ def verify_identity(aws: AwsCli) -> None:
 
 
 def upload_gold(aws: AwsCli, *, bucket: str, gold_path: Path) -> None:
-    for table_name in TABLE_COLUMNS:
-        source = gold_path / table_name
+    for dataset in GOLD_DATASETS:
+        source = gold_path / dataset
         parquet_files = list(source.rglob("part-*.parquet"))
         if not parquet_files:
             raise RuntimeError(f"No Gold Parquet files found in {source}.")
 
-        destination = f"s3://{bucket}/gold/{table_name}/"
+        destination = f"s3://{bucket}/gold/{dataset}/"
         aws.run(
             "s3",
             "sync",
@@ -134,74 +73,7 @@ def upload_gold(aws: AwsCli, *, bucket: str, gold_path: Path) -> None:
         print(f"Uploaded {len(parquet_files)} file(s) to {destination}")
 
 
-def _resource_exists(
-    aws: AwsCli,
-    *arguments: str,
-) -> bool:
-    result = aws.run(*arguments, capture_output=True, check=False)
-    if result.returncode == 0:
-        return True
-    if "EntityNotFoundException" in result.stderr:
-        return False
-    raise RuntimeError(result.stderr.strip())
-
-
-def configure_catalog(aws: AwsCli, *, bucket: str, database: str) -> None:
-    database_exists = _resource_exists(
-        aws,
-        "glue",
-        "get-database",
-        "--name",
-        database,
-    )
-    if not database_exists:
-        database_input = json.dumps(
-            {
-                "Name": database,
-                "Description": "Real-time commerce Gold analytics.",
-            }
-        )
-        aws.run(
-            "glue",
-            "create-database",
-            "--database-input",
-            database_input,
-        )
-        print(f"Created Glue database {database}.")
-
-    for table_name in TABLE_COLUMNS:
-        table_input = json.dumps(
-            _table_input(bucket=bucket, table_name=table_name)
-        )
-        table_exists = _resource_exists(
-            aws,
-            "glue",
-            "get-table",
-            "--database-name",
-            database,
-            "--name",
-            table_name,
-        )
-        operation = "update-table" if table_exists else "create-table"
-        aws.run(
-            "glue",
-            operation,
-            "--database-name",
-            database,
-            "--table-input",
-            table_input,
-        )
-        action = "Updated" if table_exists else "Created"
-        print(f"{action} Glue table {database}.{table_name}.")
-
-
-def query_gold(
-    aws: AwsCli,
-    *,
-    bucket: str,
-    database: str,
-    workgroup: str,
-) -> None:
+def query_gold(aws: AwsCli, *, database: str, workgroup: str) -> None:
     query = (
         "SELECT 'order_metrics' AS dataset, COUNT(*) AS row_count "
         f"FROM {database}.order_metrics "
@@ -209,23 +81,21 @@ def query_gold(
         "SELECT 'order_status_distribution' AS dataset, COUNT(*) AS row_count "
         f"FROM {database}.order_status_distribution"
     )
-    start = aws.run(
+    result = aws.run(
         "athena",
         "start-query-execution",
         "--query-string",
         query,
         "--work-group",
         workgroup,
-        "--result-configuration",
-        f"OutputLocation=s3://{bucket}/athena-results/",
         "--output",
         "json",
         capture_output=True,
     )
-    query_id = json.loads(start.stdout)["QueryExecutionId"]
+    query_id = json.loads(result.stdout)["QueryExecutionId"]
 
     for _ in range(60):
-        status_result = aws.run(
+        result = aws.run(
             "athena",
             "get-query-execution",
             "--query-execution-id",
@@ -234,9 +104,8 @@ def query_gold(
             "json",
             capture_output=True,
         )
-        status = json.loads(status_result.stdout)["QueryExecution"]["Status"]
-        state = status["State"]
-        if state == "SUCCEEDED":
+        status = json.loads(result.stdout)["QueryExecution"]["Status"]
+        if status["State"] == "SUCCEEDED":
             aws.run(
                 "athena",
                 "get-query-results",
@@ -246,9 +115,9 @@ def query_gold(
                 "table",
             )
             return
-        if state in {"FAILED", "CANCELLED"}:
+        if status["State"] in {"FAILED", "CANCELLED"}:
             reason = status.get("StateChangeReason", "No reason returned.")
-            raise RuntimeError(f"Athena query {state.lower()}: {reason}")
+            raise RuntimeError(f"Athena query failed: {reason}")
         time.sleep(1)
 
     raise TimeoutError(f"Athena query did not finish within 60 seconds: {query_id}")
@@ -258,10 +127,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Upload and query local Gold commerce analytics on AWS."
     )
-    parser.add_argument(
-        "command",
-        choices=["verify", "upload", "catalog", "query"],
-    )
+    parser.add_argument("command", choices=["verify", "upload", "query"])
     parser.add_argument("--bucket", default=os.getenv("AWS_S3_BUCKET"))
     parser.add_argument(
         "--region",
@@ -274,11 +140,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--profile", default=os.getenv("AWS_PROFILE"))
     parser.add_argument("--database", default=DEFAULT_DATABASE)
     parser.add_argument("--workgroup", default=DEFAULT_WORKGROUP)
-    parser.add_argument(
-        "--gold-path",
-        type=Path,
-        default=Path("lakehouse/gold"),
-    )
+    parser.add_argument("--gold-path", type=Path, default=Path("lakehouse/gold"))
     return parser.parse_args(argv)
 
 
@@ -288,20 +150,12 @@ def main() -> None:
 
     if args.command == "verify":
         verify_identity(aws)
-        return
-    if not args.bucket:
-        raise RuntimeError("Provide --bucket or set AWS_S3_BUCKET.")
-    if args.command == "upload":
+    elif args.command == "upload":
+        if not args.bucket:
+            raise RuntimeError("Provide --bucket or set AWS_S3_BUCKET.")
         upload_gold(aws, bucket=args.bucket, gold_path=args.gold_path)
-    elif args.command == "catalog":
-        configure_catalog(aws, bucket=args.bucket, database=args.database)
     else:
-        query_gold(
-            aws,
-            bucket=args.bucket,
-            database=args.database,
-            workgroup=args.workgroup,
-        )
+        query_gold(aws, database=args.database, workgroup=args.workgroup)
 
 
 if __name__ == "__main__":

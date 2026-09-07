@@ -2,49 +2,44 @@ from pathlib import Path
 
 from scripts.aws_analytics import (
     DEFAULT_REGION,
-    _table_input,
+    DEFAULT_WORKGROUP,
     parse_args,
+    upload_gold,
 )
 
 
-def test_table_input_matches_spark_partition_layout() -> None:
-    table = _table_input(
-        bucket="example-bucket",
-        table_name="order_metrics",
-    )
+class FakeAwsCli:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, ...]] = []
 
-    assert table["StorageDescriptor"]["Location"] == (
-        "s3://example-bucket/gold/order_metrics/"
-    )
-    assert table["PartitionKeys"] == [
-        {"Name": "window_date", "Type": "string"}
-    ]
-    assert table["Parameters"]["storage.location.template"] == (
-        "s3://example-bucket/gold/order_metrics/window_date=${window_date}/"
-    )
+    def run(self, *arguments: str, capture_output: bool = False):
+        self.calls.append(arguments)
 
 
-def test_order_metrics_glue_types_match_parquet_schema() -> None:
-    table = _table_input(
-        bucket="example-bucket",
-        table_name="order_metrics",
-    )
-    columns = {
-        column["Name"]: column["Type"]
-        for column in table["StorageDescriptor"]["Columns"]
-    }
+def test_upload_gold_syncs_both_datasets(tmp_path: Path) -> None:
+    for dataset in ("order_metrics", "order_status_distribution"):
+        partition = tmp_path / dataset / "window_date=2026-01-01"
+        partition.mkdir(parents=True)
+        (partition / "part-00000.parquet").touch()
 
-    assert columns["revenue"] == "decimal(22,2)"
-    assert columns["average_order_value"] == "decimal(16,6)"
-    assert columns["order_event_count"] == "bigint"
+    aws = FakeAwsCli()
+    upload_gold(aws, bucket="example-bucket", gold_path=tmp_path)
+
+    assert len(aws.calls) == 2
+    assert aws.calls[0][:4] == (
+        "s3",
+        "sync",
+        str(tmp_path / "order_metrics"),
+        "s3://example-bucket/gold/order_metrics/",
+    )
 
 
 def test_parse_args_uses_safe_defaults(monkeypatch) -> None:
     for variable in ("AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE"):
         monkeypatch.delenv(variable, raising=False)
 
-    args = parse_args(["upload", "--bucket", "example-bucket"])
+    args = parse_args(["query"])
 
     assert args.region == DEFAULT_REGION
     assert args.profile is None
-    assert args.gold_path == Path("lakehouse/gold")
+    assert args.workgroup == DEFAULT_WORKGROUP
