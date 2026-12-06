@@ -6,6 +6,25 @@ A local side project for experimenting with commerce events, Kafka-compatible
 streaming, PostgreSQL persistence, Spark transformations, dbt analytics, and
 Airflow orchestration.
 
+## 90-second portfolio demo
+
+**Can a report still be trusted when the source retries or sends bad data?**
+Run four synthetic order-event deliveries through a small, repeatable demo:
+one duplicate is ignored, one invalid amount is set aside with a reason, and
+two valid status events reconcile. A deliberate mismatch proves the same
+check can also fail.
+
+```bash
+python -m pip install -e .
+python -m scripts.portfolio_demo
+```
+
+This thin demo reuses the order model, the insert statement and the
+reconciliation SQL in an in-memory database. It is not a streaming
+integration test. See the [90-second walkthrough](docs/portfolio-demo.md) for
+the talk track, or the [full local pipeline demo](#portfolio-demo) for the
+Docker and streaming path.
+
 ## Architecture
 
 ```text
